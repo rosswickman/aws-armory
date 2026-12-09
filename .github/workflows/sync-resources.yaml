@@ -1,0 +1,66 @@
+---
+name: Sync Resources
+
+# The upload job stays skipped until you opt in. It used to publish this repo to a
+# hosted asset bucket. Point it at a bucket you control before enabling it.
+#
+# Required once ASSET_SYNC_ENABLED is true:
+#   secrets.PA_DELIVER            role ARN to assume with GitHub OIDC
+#   vars.ASSET_SYNC_ENABLED       set to the string true
+#   vars.ASSET_BUCKET_NAME        destination bucket
+#   vars.ASSET_BUCKET_REGION      bucket region
+# Optional:
+#   vars.ASSET_PUBLIC_URL         printed after a successful sync
+#   vars.CLOUDFRONT_DISTRIBUTION_ID  distribution to invalidate
+
+on:
+  push:
+    branches-ignore:
+      - master
+      - main
+
+permissions: read-all
+
+jobs:
+  Deploy:
+    name: Upload Resources to S3
+    if: vars.ASSET_SYNC_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      SESSION: github-automation-action
+      DURATION: 900
+      REGION: ${{ vars.ASSET_BUCKET_REGION }}
+      BUCKET_NAME: ${{ vars.ASSET_BUCKET_NAME }}
+      PUBLIC_URL: ${{ vars.ASSET_PUBLIC_URL }}
+    steps:
+      - name: Checkout Project
+        uses: actions/checkout@v4
+
+      - name: Require bucket settings
+        run: |
+          if [ -z "$BUCKET_NAME" ] || [ -z "$REGION" ]; then
+            echo "Set ASSET_BUCKET_NAME and ASSET_BUCKET_REGION before enabling sync." >&2
+            exit 1
+          fi
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-session-name: ${{ env.SESSION }}
+          role-duration-seconds: ${{ env.DURATION }}
+          aws-region: ${{ env.REGION }}
+          role-to-assume: ${{ secrets.PA_DELIVER }}
+
+      - name: Sync Resources to S3
+        run: |
+          aws s3 sync . "s3://$BUCKET_NAME" --delete \
+            --exclude ".git*" --exclude ".github/*" --exclude ".trunk/*" --exclude "*.DS_Store"
+          echo "Published to ${PUBLIC_URL:-s3://$BUCKET_NAME}"
+
+      - name: Invalidate CloudFront cache
+        if: ${{ vars.CLOUDFRONT_DISTRIBUTION_ID != '' }}
+        run: |
+          aws cloudfront create-invalidation --distribution-id "${{ vars.CLOUDFRONT_DISTRIBUTION_ID }}" --paths "/*"
